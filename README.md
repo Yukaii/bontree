@@ -37,13 +37,35 @@ make install  # installs to /usr/local/bin/bontree
 ## Usage
 
 ```bash
-bontree [path] [focus-path]
+bontree [--session <name>] [path] [focus-path]
 ```
 
 Defaults to the current directory if no path is given.
 
 - If `path` is a file, bontree opens its parent directory and focuses that file.
 - `focus-path` can be absolute or relative to `path`.
+- `--session` names the running instance for `bontree ctl` commands.
+
+Print the resolved session and exit:
+
+```bash
+bontree --print-session
+```
+
+### Control commands
+
+Use `bontree ctl` to control a running session:
+
+```bash
+bontree ctl sessions
+bontree ctl --session <name> ping
+bontree ctl --session <name> status
+bontree ctl --session <name> focus --path ui/model.go
+bontree ctl --session <name> refresh
+bontree ctl --session <name> set-root --path /tmp/project --focus README.md
+```
+
+You can also set `BONTREE_SESSION` instead of passing `--session`.
 
 ## Keybindings
 

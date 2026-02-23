@@ -62,6 +62,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, reEnableMouse
 
+	case ipcRequestMsg:
+		return m, m.handleIPCRequest(msg)
+
 	case tea.KeyMsg:
 		if m.searching {
 			return m.updateSearchMode(msg)

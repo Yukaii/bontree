@@ -2,11 +2,13 @@ package ui
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/almonk/bontree/config"
+	"github.com/almonk/bontree/ipc"
 	"github.com/almonk/bontree/tree"
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -26,6 +28,9 @@ type Model struct {
 	gitFiles   map[string]gitFileStatus // relative path -> status
 	showHidden bool
 	cfg        *config.Config
+	session    string
+	ipcServer  *ipc.Server
+	ipcReqs    <-chan ipc.Envelope
 
 	// Mouse
 	lastClickTime time.Time
@@ -48,11 +53,17 @@ type Model struct {
 
 // New creates a new Model with the given config. If cfg is nil, defaults are used.
 func New(rootPath string, cfg *config.Config) (Model, error) {
-	return NewWithFocus(rootPath, "", cfg)
+	return NewWithFocusAndSession(rootPath, "", "", cfg)
 }
 
 // NewWithFocus creates a new Model and optionally reveals/focuses focusPath.
 func NewWithFocus(rootPath, focusPath string, cfg *config.Config) (Model, error) {
+	return NewWithFocusAndSession(rootPath, focusPath, "", cfg)
+}
+
+// NewWithFocusAndSession creates a new Model, configures optional startup focus,
+// and starts a local IPC server when session is non-empty.
+func NewWithFocusAndSession(rootPath, focusPath, session string, cfg *config.Config) (Model, error) {
 	if cfg == nil {
 		cfg = config.DefaultConfig()
 	}
@@ -70,10 +81,23 @@ func NewWithFocus(rootPath, focusPath string, cfg *config.Config) (Model, error)
 		rootPath:   rootPath,
 		showHidden: cfg.ShowHidden,
 		cfg:        cfg,
+		session:    strings.TrimSpace(session),
 	}
 
 	if err := m.focusByPath(focusPath); err != nil {
 		return Model{}, err
+	}
+
+	if m.session != "" {
+		srv, err := ipc.NewServer(m.session, m.rootPath)
+		if err != nil {
+			return Model{}, err
+		}
+		if err := srv.Start(); err != nil {
+			return Model{}, err
+		}
+		m.ipcServer = srv
+		m.ipcReqs = srv.Requests()
 	}
 
 	return m, nil
@@ -84,6 +108,9 @@ func NewWithFocus(rootPath, focusPath string, cfg *config.Config) (Model, error)
 func (m *Model) focusByPath(targetPath string) error {
 	if strings.TrimSpace(targetPath) == "" {
 		return nil
+	}
+	if !filepath.IsAbs(targetPath) {
+		targetPath = filepath.Join(m.rootPath, targetPath)
 	}
 
 	rootAbs, err := filepath.Abs(m.rootPath)
@@ -156,7 +183,68 @@ func (m *Model) focusByPath(targetPath string) error {
 }
 
 func (m Model) Init() tea.Cmd {
-	return tea.Batch(fetchGitInfo(m.rootPath), gitRefreshTick())
+	cmds := []tea.Cmd{fetchGitInfo(m.rootPath), gitRefreshTick()}
+	if m.ipcReqs != nil {
+		cmds = append(cmds, waitIPCRequest(m.ipcReqs))
+	}
+	return tea.Batch(cmds...)
+}
+
+// Close releases background resources (IPC server socket, metadata).
+func (m *Model) Close() error {
+	if m.ipcServer == nil {
+		return nil
+	}
+	return m.ipcServer.Close()
+}
+
+func (m *Model) setRootPath(newRoot string) error {
+	if strings.TrimSpace(newRoot) == "" {
+		return fmt.Errorf("root path is required")
+	}
+	if !filepath.IsAbs(newRoot) {
+		newRoot = filepath.Join(m.rootPath, newRoot)
+	}
+	absRoot, err := filepath.Abs(newRoot)
+	if err != nil {
+		return err
+	}
+	info, err := os.Stat(absRoot)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%s is not a directory", absRoot)
+	}
+
+	m.rootPath = absRoot
+	tree.RefreshGitIgnored(m.rootPath)
+	root, err := tree.BuildTree(m.rootPath)
+	if err != nil {
+		return err
+	}
+
+	m.root = root
+	m.filtered = false
+	m.searching = false
+	m.flatSearch = false
+	m.searchQuery = ""
+	m.searchNodes = nil
+	m.searchMatchIndices = nil
+	m.searchPathIndices = nil
+	m.savedExpanded = nil
+	m.cursor = 0
+	m.scrollOff = 0
+	m.refreshFlatNodes()
+	m.ensureVisible()
+	return nil
+}
+
+func (m *Model) selectedNode() *tree.Node {
+	if m.cursor < 0 || m.cursor >= len(m.flatNodes) {
+		return nil
+	}
+	return m.flatNodes[m.cursor]
 }
 
 // --- Helpers ---
